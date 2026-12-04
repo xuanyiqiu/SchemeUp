@@ -11,7 +11,16 @@ from collections.abc import Callable
 from typing import Any
 
 from PySide6.QtCore import QPointF, QRectF, QSize, Qt, Signal
-from PySide6.QtGui import QColor, QFont, QPainter, QPainterPath, QPen, QPolygonF
+from PySide6.QtGui import (
+    QColor,
+    QFont,
+    QIcon,
+    QPainter,
+    QPainterPath,
+    QPen,
+    QPolygonF,
+    QResizeEvent,
+)
 from PySide6.QtWidgets import (
     QButtonGroup,
     QFrame,
@@ -41,7 +50,7 @@ from schemeup.domain.elements import (
     Rectangle,
     Text,
 )
-from schemeup.domain.palette import PickerKind
+from schemeup.domain.palette import PickerKind, dark_variant
 from schemeup.domain.style import (
     FONT_SIZES,
     MAX_FONT_SIZE,
@@ -292,8 +301,46 @@ class Section(QWidget):
         layout.addWidget(body)
 
 
+def style_swatch(style: Style | None, theme: Theme) -> QIcon:
+    """Icon for the style button: the current fill inside a ring of the current stroke."""
+
+    def draw(p: QPainter, size: int, _color: QColor) -> None:
+        box = _box(size).adjusted(-size * 0.08, -size * 0.08, size * 0.08, size * 0.08)
+        path = QPainterPath()
+        path.addRoundedRect(box, size * 0.16, size * 0.16)
+        if style is None:
+            p.setPen(QPen(QColor(theme.muted), size * 0.08))
+            p.drawPath(path)
+            return
+
+        def shown(color: str) -> QColor:
+            return QColor(dark_variant(color) if theme.dark else color)
+
+        if style.fill_color == TRANSPARENT:
+            p.save()
+            p.setClipPath(path)
+            cell = size / 8
+            for row in range(8):
+                for col in range(8):
+                    light = (row + col) % 2 == 0
+                    p.fillRect(
+                        QRectF(col * cell, row * cell, cell, cell),
+                        QColor("#ffffff" if light else "#c9c9c9"),
+                    )
+            p.restore()
+        else:
+            p.fillPath(path, shown(style.fill_color))
+        p.setPen(QPen(shown(style.stroke_color), size * 0.1))
+        p.setBrush(Qt.BrushStyle.NoBrush)
+        p.drawPath(path)
+
+    return painted_icon(draw, theme.text)
+
+
 class PropertiesPanel(Island):
     resized = Signal()
+    pinned_changed = Signal(bool)
+    state_changed = Signal()  # the context, or whether the panel shows, may have changed
 
     def __init__(self, session: EditorSession, theme: Theme, parent: QWidget | None = None) -> None:
         super().__init__(theme, parent, radius=10)
@@ -301,6 +348,8 @@ class PropertiesPanel(Island):
         self._tool = ToolKind.SELECT
         self._updating = False
         self._suppressed = False
+        self._open = False
+        self._pinned = False
         self._recent = RecentColors()
         self.setFixedWidth(236)
 
@@ -534,6 +583,13 @@ class PropertiesPanel(Island):
             layout.addWidget(section)
         layout.addStretch(1)
 
+        self.pin_button = QToolButton(self)
+        self.pin_button.setCheckable(True)
+        self.pin_button.setFixedSize(QSize(24, 24))
+        self.pin_button.setIconSize(QSize(16, 16))
+        self.pin_button.setToolTip(tr("Keep the panel open"))
+        self.pin_button.toggled.connect(self.set_pinned)
+
         self.set_theme(theme)
         session.subscribe(self._on_change)
         self.refresh()
@@ -586,6 +642,43 @@ class PropertiesPanel(Island):
             button.setIcon(icon(icon_name, color))
         self.stroke.set_theme(theme)
         self.background.set_theme(theme)
+        self.pin_button.setIcon(icon("pin", theme.text))
+        self.state_changed.emit()
+
+    def resizeEvent(self, event: QResizeEvent) -> None:
+        super().resizeEvent(event)
+        self.pin_button.move(
+            self.width() - self.SHADOW - self.pin_button.width() - 6, self.SHADOW + 4
+        )
+        self.pin_button.raise_()
+
+    @property
+    def pinned(self) -> bool:
+        return self._pinned
+
+    def set_pinned(self, pinned: bool) -> None:
+        if pinned == self._pinned:
+            return
+        self._pinned = pinned
+        self.pin_button.setChecked(pinned)
+        self.refresh()
+        self.pinned_changed.emit(pinned)
+
+    @property
+    def is_open(self) -> bool:
+        """Whether the panel was asked to show (it also needs something to style)."""
+        return self._open
+
+    def set_open(self, opened: bool) -> None:
+        if opened != self._open:
+            self._open = opened
+            self.refresh()
+
+    def has_context(self) -> bool:
+        return self._context() is not None
+
+    def style_in_context(self) -> Style | None:
+        return self._context_style()
 
     def set_tool(self, tool: ToolKind) -> None:
         self._tool = tool
@@ -632,9 +725,10 @@ class PropertiesPanel(Island):
         return context[1] if context else None
 
     def refresh(self) -> None:
-        context = None if self._suppressed else self._context()
-        if context is None:
+        context = self._context()
+        if context is None or self._suppressed or not (self._open or self._pinned):
             self.hide()
+            self.state_changed.emit()
             return
         types, style, labeled = context
         count = len(self._session.selection)
@@ -689,3 +783,4 @@ class PropertiesPanel(Island):
         limit = max(parent.height() - 120, 200) if parent is not None else wanted
         self.setFixedHeight(min(wanted, limit))
         self.resized.emit()
+        self.state_changed.emit()

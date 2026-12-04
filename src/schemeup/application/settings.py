@@ -15,6 +15,7 @@ class Settings:
     motion: str = "system"  # system | full | reduced
     snap_objects: bool = False
     snap_grid: bool = False
+    style_panel_pinned: bool = False
     last_note_id: int | None = None
     sidebar_visible: bool = True
     window_geometry: str = ""

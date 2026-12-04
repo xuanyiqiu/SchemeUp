@@ -19,7 +19,7 @@ from schemeup.application.editor import Change, EditorSession
 from schemeup.application.ports import AssetStore
 from schemeup.domain.structures import StructureKind
 from schemeup.ui.canvas.canvas_menu import CanvasMenu
-from schemeup.ui.canvas.properties import PropertiesPanel
+from schemeup.ui.canvas.properties import PropertiesPanel, style_swatch
 from schemeup.ui.canvas.structures_picker import StructurePicker
 from schemeup.ui.canvas.toolbar import Toolbar
 from schemeup.ui.canvas.tools import ToolKind
@@ -126,6 +126,11 @@ class EditorPage(QWidget):
 
         self.properties = PropertiesPanel(session, theme, self.stage)
         self.properties.resized.connect(self.place_islands)
+        self.properties.state_changed.connect(self._update_style_button)
+        self.canvas.text_editor.keep_focus_loss_from_ending(self.properties)
+        self.canvas.pressed.connect(self._close_style_panel)
+        self.canvas.escape_pressed.connect(self._close_style_panel)
+        self.canvas.style_panel_requested.connect(self.toggle_style_panel)
 
         self.menu_island = Island(theme, self.stage)
         menu_layout = QHBoxLayout(self.menu_island)
@@ -135,7 +140,15 @@ class EditorPage(QWidget):
         self.menu_button.setFixedSize(QSize(36, 36))
         self.menu_button.setIconSize(QSize(20, 20))
         self.menu_button.clicked.connect(self._open_canvas_menu)
+        menu_layout.setSpacing(2)
         menu_layout.addWidget(self.menu_button)
+        self.style_button = QToolButton()
+        self.style_button.setToolTip(self.tr("Style") + " — Alt+P")
+        self.style_button.setCheckable(True)
+        self.style_button.setFixedSize(QSize(36, 36))
+        self.style_button.setIconSize(QSize(20, 20))
+        self.style_button.clicked.connect(self.toggle_style_panel)
+        menu_layout.addWidget(self.style_button)
         self.canvas_menu = CanvasMenu(session, theme, self)
         self.canvas_menu.snapping_toggled.connect(lambda o, g: self.canvas.set_snapping(o, g))
 
@@ -174,6 +187,7 @@ class EditorPage(QWidget):
         self.canvas_menu.set_theme(theme)
         self.structures.set_theme(theme)
         self.menu_button.setIcon(icon("menu-2", theme.text))
+        self._update_style_button()
         self.undo_button.setIcon(icon("arrow-back-up", theme.text))
         self.redo_button.setIcon(icon("arrow-forward-up", theme.text))
         self.export_button.setIcon(icon("download", theme.text))
@@ -235,7 +249,27 @@ class EditorPage(QWidget):
             self.canvas.insert_structure(kind, text)
         self.focus_canvas()
 
+    def toggle_style_panel(self) -> None:
+        self.set_style_panel_open(not self.properties.is_open)
+
+    def set_style_panel_open(self, opened: bool) -> None:
+        if opened:
+            self.canvas_menu.hide()
+        self.properties.set_open(opened)
+        self.place_islands()
+
+    def _close_style_panel(self) -> None:
+        if self.properties.is_open and not self.properties.pinned:
+            self.set_style_panel_open(False)
+
+    def _update_style_button(self) -> None:
+        self.style_button.setEnabled(self.properties.has_context())
+        self.style_button.setChecked(self.properties.isVisible())
+        self.style_button.setIcon(style_swatch(self.properties.style_in_context(), self._theme))
+
     def _open_canvas_menu(self) -> None:
+        self.properties.set_open(False)
+        self.place_islands()
         anchor = self.menu_island.mapToGlobal(QPoint(Island.SHADOW, self.menu_island.height()))
         self.canvas_menu.open_at(anchor, self.canvas.snap_objects, self.canvas.snap_grid)
 

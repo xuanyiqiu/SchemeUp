@@ -163,6 +163,9 @@ class CanvasView(QWidget):
     camera_changed = Signal(object)
     tool_changed = Signal(object)
     snapping_changed = Signal()
+    pressed = Signal()  # the pointer went down on the canvas
+    escape_pressed = Signal()
+    style_panel_requested = Signal()
     copy_png_requested = Signal()
     slide_step = Signal(int)  # +1 or -1, while presenting
     slide_jump = Signal(int)  # an absolute slide index, -1 for the last
@@ -1084,6 +1087,7 @@ class CanvasView(QWidget):
 
     def mousePressEvent(self, event: QMouseEvent) -> None:
         self.setFocus()
+        self.pressed.emit()
         self._pointer_velocity.reset()
         if self._presenting:
             button = event.button()
@@ -1181,6 +1185,8 @@ class CanvasView(QWidget):
         if self._presenting:
             self._present_key(event)
             return
+        if event.key() == Qt.Key.Key_Escape:
+            self.escape_pressed.emit()
         if event.key() == Qt.Key.Key_Space and not event.isAutoRepeat():
             self._space_held = True
             self.setCursor(Qt.CursorShape.OpenHandCursor)
@@ -1570,6 +1576,7 @@ class CanvasView(QWidget):
             (("Ctrl+[",), lambda: s.reorder_selection(LayerMove.BACKWARD)),
             (("Ctrl+Shift+]", "Ctrl+}"), lambda: s.reorder_selection(LayerMove.FRONT)),
             (("Ctrl+Shift+[", "Ctrl+{"), lambda: s.reorder_selection(LayerMove.BACK)),
+            (("Alt+P",), self.style_panel_requested.emit),
             (("Alt+S",), lambda: self.set_snapping(objects=not self.snap_objects)),
             (("Ctrl+'",), lambda: self.set_snapping(grid=not self.snap_grid)),
             (("Shift+1", "!"), self.fit_content),

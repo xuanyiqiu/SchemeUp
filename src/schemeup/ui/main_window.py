@@ -144,6 +144,8 @@ class MainWindow(QMainWindow):
         self.editor.title_extras.addWidget(self.tags)
         self.editor.canvas.set_snapping(self._settings.snap_objects, self._settings.snap_grid)
         self.editor.canvas.snapping_changed.connect(self._remember_snapping)
+        self.editor.properties.set_pinned(self._settings.style_panel_pinned)
+        self.editor.properties.pinned_changed.connect(self._remember_pinned)
         self.welcome = WelcomePage(library, self._theme)
         self.welcome.template_chosen.connect(lambda t: self.new_note(None, t))
         self.welcome.note_chosen.connect(self.open_note)
@@ -379,6 +381,9 @@ class MainWindow(QMainWindow):
 
     def new_board(self) -> None:
         self.show_board(self._library.create_board(self.tr("New board")).id)
+
+    def _remember_pinned(self, pinned: bool) -> None:
+        self._settings.style_panel_pinned = pinned
 
     def _remember_snapping(self) -> None:
         self._settings.snap_objects = self.editor.canvas.snap_objects
