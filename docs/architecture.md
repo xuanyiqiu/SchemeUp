@@ -651,7 +651,7 @@ The label position comes from a 3 by 3 picker in the properties panel: top-left,
 
 Each end of an arrow can bind to a shape. The binding stores the shape's id, an anchor `(u, v)` in the shape's normalized local box (0 to 1 on each axis) and a gap in canvas units.
 
-When I drop an endpoint near a shape, the binding snapper chooses the anchor. Near a side midpoint or the center, it snaps exactly there. Otherwise it projects the point onto the outline and stores that position. When the shape moves, resizes or rotates, the endpoint is recomputed from the anchor, pushed outwards by the gap along the outline normal.
+When I drop an endpoint near a shape, the binding snapper chooses the anchor. Near a side midpoint or the center, it snaps exactly there. Otherwise, within the hit tolerance of the outline, it projects the point onto the outline and stores that position. Deeper inside the shape the binding is fixed: the end stays at the exact point I dropped it, with no gap, and moves with the shape. Free text never catches an arrow, and holding Ctrl places an end without binding it. When the shape moves, resizes or rotates, the endpoint is recomputed from the anchor, pushed outwards by the gap along the outline normal.
 
 The document keeps a reverse index from each shape to the arrows bound to it. Any command that changes a shape asks a domain function to recompute its dependent arrows and includes those changes in the same changeset. Moving a box and undoing it restores the box and its arrows in one step. Deleting a shape unbinds its arrows and leaves their endpoints where they were.
 
@@ -712,7 +712,7 @@ The left sidebar switches between the explorer (folder tree), the calendar, the 
 
 Over the canvas, the layout follows Excalidraw:
 - The tool bar floats at the top center.
-- The properties panel appears on the left only when a tool or a selection makes it relevant.
+- The properties panel stays folded behind a swatch button next to the canvas menu (Alt+P), so it never hides the top-left of the drawing. Pressing the canvas folds it again unless it is pinned.
 - Zoom and undo controls sit at the bottom left.
 - The "Back to content" button sits at the bottom right, and only appears when it's useful.
 

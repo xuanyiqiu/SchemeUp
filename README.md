@@ -12,7 +12,7 @@ The app is complete enough to use every day: the canvas, the library, boards, th
 
 ## What it does
 
-The canvas draws shapes, arrows, text and freehand strokes with a hand-drawn look, and every note can sit on a different kind of paper: plain, squared in several sizes, lined, Seyès, millimetre, Montessori or double line. Arrows bind to the shapes they connect and follow them when they move. Double-click a shape or an arrow to type inside it. Snapping to shapes and to the sheet is off until I switch it on with Alt+S or Ctrl+', and when it is on it acts like a weak magnet: it catches near a line, holds a little past it, and waits while I am still moving fast.
+The canvas draws shapes, arrows, text and freehand strokes with a hand-drawn look, and every note can sit on a different kind of paper: plain, squared in several sizes, lined, Seyès, millimetre, Montessori or double line. Arrows bind to the shapes they connect and follow them when they move: an end dropped near an outline sticks to it, an end dropped inside a shape stays exactly where I put it, and holding Ctrl leaves the end free. Double-click a shape or an arrow to type inside it. Snapping to shapes and to the sheet is off until I switch it on with Alt+S or Ctrl+', and when it is on it acts like a weak magnet: it catches near a line, holds a little past it, and waits while I am still moving fast.
 
 Notes live in a library with folders, tags, a trash, full-text search that also reads the text inside drawings, and a command palette on Ctrl+K. A global hotkey (Ctrl+Alt+N by default, on Windows) opens a small window to write a quick note from anywhere. Boards arrange notes in columns, and the calendar shows what I created or edited each day. The welcome page adds a year of activity as a grid of squares, with the current and longest streak.
 
@@ -44,6 +44,7 @@ Notes export to PNG, SVG, PDF and Word, and to `.schemeup` files that keep every
 | Ctrl+Shift+D | Draw a data structure |
 | Ctrl+Enter | Add a page to a paged note |
 | F5, F11 | Present the frames, focus mode |
+| Alt+P | Open or close the style panel |
 | Alt+S, Ctrl+' | Toggle snapping to shapes, to the sheet |
 | Shift+1, Shift+2, Ctrl+0 | Zoom to fit, zoom to selection, back to 100% |
 | Ctrl+Shift+E | Export |
