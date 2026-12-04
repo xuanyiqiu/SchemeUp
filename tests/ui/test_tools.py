@@ -12,6 +12,7 @@ from schemeup.domain.elements import (
     Rectangle,
     Text,
     element_bounds,
+    world_points,
 )
 from schemeup.ui.canvas.tools import ToolKind
 from schemeup.ui.canvas.view import CanvasView
@@ -156,3 +157,35 @@ def test_resize_handle_scales_the_shape(
     resized = only(session, Rectangle)
     assert resized.width == pytest.approx(300, abs=1)
     assert resized.height == pytest.approx(150, abs=1)
+
+
+def _two_rectangles(canvas: CanvasView, mouse: Any) -> None:
+    canvas.set_tool(ToolKind.RECTANGLE)
+    mouse.drag(100, 100, 400, 300)
+    canvas.set_tool(ToolKind.RECTANGLE)
+    mouse.drag(600, 100, 800, 300)
+
+
+def test_arrow_dropped_inside_a_shape_keeps_the_exact_point(
+    canvas: CanvasView, session: EditorSession, mouse: Any
+) -> None:
+    _two_rectangles(canvas, mouse)
+    canvas.set_tool(ToolKind.ARROW)
+    mouse.drag(250, 200, 700, 200)
+    arrow = only(session, Arrow)
+    assert arrow.start_binding is not None and arrow.start_binding.fixed
+    assert arrow.end_binding is not None and arrow.end_binding.fixed
+    start, end = world_points(arrow)[0], world_points(arrow)[-1]
+    assert canvas.camera.to_screen(start).x == pytest.approx(250, abs=0.5)
+    assert canvas.camera.to_screen(end).x == pytest.approx(700, abs=0.5)
+
+
+def test_ctrl_places_arrow_ends_without_binding(
+    canvas: CanvasView, session: EditorSession, mouse: Any
+) -> None:
+    _two_rectangles(canvas, mouse)
+    canvas.set_tool(ToolKind.ARROW)
+    mouse.drag(404, 200, 596, 200, Qt.KeyboardModifier.ControlModifier)
+    arrow = only(session, Arrow)
+    assert arrow.start_binding is None
+    assert arrow.end_binding is None

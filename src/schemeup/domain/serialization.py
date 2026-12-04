@@ -105,11 +105,14 @@ def _points_from_list(data: list[list[float]]) -> tuple[Point, ...]:
 def _binding_to_dict(binding: Binding | None) -> dict[str, Any] | None:
     if binding is None:
         return None
-    return {
+    data: dict[str, Any] = {
         "element_id": binding.element_id,
         "anchor": [binding.anchor.x, binding.anchor.y],
         "gap": binding.gap,
     }
+    if binding.fixed:
+        data["fixed"] = True
+    return data
 
 
 def _binding_from_dict(data: dict[str, Any] | None) -> Binding | None:
@@ -120,6 +123,7 @@ def _binding_from_dict(data: dict[str, Any] | None) -> Binding | None:
         element_id=str(data["element_id"]),
         anchor=Point(float(u), float(v)),
         gap=float(data.get("gap", 6.0)),
+        fixed=bool(data.get("fixed", False)),
     )
 
 

@@ -8,7 +8,7 @@ from schemeup.domain import commands
 from schemeup.domain.binding import CENTER, binding_for, bound_endpoint, find_target, outline_point
 from schemeup.domain.commands import ShapeKind
 from schemeup.domain.document import Document
-from schemeup.domain.elements import Rectangle
+from schemeup.domain.elements import Binding, Rectangle
 from schemeup.domain.freehand import stroke_outline
 from schemeup.domain.geometry import Point, Rect
 from schemeup.domain.hit import hit_test, ids_in_rect, is_inside, outline_distance, topmost_at
@@ -107,8 +107,7 @@ def test_binding_anchors_and_endpoints() -> None:
     target = shape(ShapeKind.RECTANGLE, Rect(0, 0, 100, 100))
     side = binding_for(target, Point(101, 50), 8)
     assert side.anchor == Point(1.0, 0.5)
-    deep = binding_for(target, Point(40, 40), 8)
-    assert deep.anchor == CENTER
+    deep = Binding(element_id=target.id, anchor=CENTER)
     end = bound_endpoint(target, deep, Point(300, 50))
     assert end.x == pytest.approx(100 + deep.gap)
     assert outline_point(target, Point(50, -500)) == Point(50, 0)

@@ -68,6 +68,7 @@ class Binding:
     element_id: str
     anchor: Point  # (u, v) in the target's normalized box; (0.5, 0.5) aims at the center
     gap: float = 6.0
+    fixed: bool = False  # the end stays at `anchor` itself: no projection to the outline, no gap
 
     @property
     def aims_at_center(self) -> bool:
@@ -121,7 +122,7 @@ SHAPES = (Rectangle, Diamond, Ellipse)
 LINEAR = (Line, Arrow)
 WITH_POINTS = (Line, Arrow, Freedraw)
 LABELED = (Rectangle, Diamond, Ellipse, Line, Arrow)
-BINDABLE = (Rectangle, Diamond, Ellipse, Text, Image)
+BINDABLE = (Rectangle, Diamond, Ellipse, Image)
 
 
 def new_id() -> str:

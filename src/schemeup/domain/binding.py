@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+from dataclasses import dataclass
 
 from schemeup.domain.document import Document
 from schemeup.domain.elements import (
@@ -52,6 +53,8 @@ def anchor_point(target: Element, anchor: Point) -> Point:
 
 def bound_endpoint(target: Element, binding: Binding, toward: Point) -> Point:
     """World position of an arrow end bound to `target`."""
+    if binding.fixed:
+        return anchor_point(target, binding.anchor)
     center = target.center
     if binding.aims_at_center:
         edge = outline_point(target, toward)
@@ -61,10 +64,16 @@ def bound_endpoint(target: Element, binding: Binding, toward: Point) -> Point:
     return edge + direction * binding.gap
 
 
+@dataclass(frozen=True, slots=True)
+class Resolution:
+    target: Element
+    binding: Binding
+
+
 def find_target(
     document: Document, p: Point, tolerance: float, exclude: frozenset[str] = frozenset()
 ) -> Element | None:
-    """Topmost element an arrow end at `p` would bind to."""
+    """Topmost shape an arrow end at `p` would bind to, inside it or near its outline."""
     for element in reversed(document.ordered()):
         if element.id in exclude or not isinstance(element, BINDABLE):
             continue
@@ -76,18 +85,47 @@ def find_target(
 def binding_for(target: Element, p: Point, tolerance: float) -> Binding:
     """The binding an arrow end dropped at `p` gets.
 
-    Near a side midpoint it snaps there. Deep inside the shape it aims at the
-    center, so the arrow keeps pointing at the shape as things move. Otherwise
-    it sticks to the closest point of the outline."""
+    Near a side midpoint it snaps there. Near the outline it sticks to the closest
+    point of the outline. Anywhere else inside the shape the end stays exactly where
+    it was dropped and follows the shape."""
     for anchor in NAMED_ANCHORS:
         if anchor_point(target, anchor).distance_to(p) <= tolerance * 1.5:
             return Binding(element_id=target.id, anchor=anchor, gap=DEFAULT_GAP)
     if is_inside(target, p) and outline_distance(target, p) > tolerance:
-        return Binding(element_id=target.id, anchor=CENTER, gap=DEFAULT_GAP)
+        local = to_local(target, p)
+        w, h = max(target.width, 1e-9), max(target.height, 1e-9)
+        anchor = Point((local.x - target.x) / w, (local.y - target.y) / h)
+        return Binding(element_id=target.id, anchor=anchor, gap=0.0, fixed=True)
     edge = to_local(target, outline_point(target, p))
     w, h = max(target.width, 1e-9), max(target.height, 1e-9)
     anchor = Point((edge.x - target.x) / w, (edge.y - target.y) / h)
     return Binding(element_id=target.id, anchor=anchor, gap=DEFAULT_GAP)
+
+
+def resolve_binding(
+    document: Document,
+    p: Point,
+    tolerance: float,
+    *,
+    exclude: frozenset[str] = frozenset(),
+    other: Resolution | None = None,
+) -> Resolution | None:
+    """What an arrow end dropped at `p` binds to, or None to leave it free.
+
+    `other` is the resolution of the arrow's opposite end: both ends may not sit on
+    the same shape's outline, but fixed points on one shape are fine."""
+    target = find_target(document, p, tolerance, exclude)
+    if target is None:
+        return None
+    binding = binding_for(target, p, tolerance)
+    if (
+        other is not None
+        and other.target.id == target.id
+        and not binding.fixed
+        and not other.binding.fixed
+    ):
+        return None
+    return Resolution(target, binding)
 
 
 def rebound(document: Document, arrow: Arrow) -> Arrow:

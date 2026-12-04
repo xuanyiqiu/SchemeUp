@@ -16,7 +16,7 @@ from PySide6.QtCore import Qt
 
 from schemeup.application.editor import EditorSession, expand_groups
 from schemeup.domain import commands
-from schemeup.domain.binding import binding_for, find_target, rebound
+from schemeup.domain.binding import Resolution, rebound, resolve_binding
 from schemeup.domain.camera import Camera
 from schemeup.domain.commands import Changes, ShapeKind
 from schemeup.domain.document import Document
@@ -430,12 +430,19 @@ class SelectionTool(Tool):
         target = p.world + self._grab
         neighbor = points[i - 1] if i > 0 else points[1] if len(points) > 1 else None
         endpoint = i in (0, len(points) - 1)
-        highlight = None
-        if isinstance(element, Arrow) and endpoint:
-            highlight = find_target(
-                document, target, self.host.tolerance(), frozenset({element.id})
+        resolution = None
+        if isinstance(element, Arrow) and endpoint and not p.ctrl:
+            opposite = element.end_binding if i == 0 else element.start_binding
+            other_target = document.get(opposite.element_id) if opposite else None
+            resolution = resolve_binding(
+                document,
+                target,
+                self.host.tolerance(),
+                exclude=frozenset({element.id}),
+                other=Resolution(other_target, opposite) if opposite and other_target else None,
             )
-        if highlight is None:
+        highlight = resolution.target if resolution else None
+        if resolution is None:
             if p.shift and neighbor is not None:
                 target = constrain_angle(neighbor, target)
             else:
@@ -444,7 +451,7 @@ class SelectionTool(Tool):
         points[i] = target
         updated = with_world_points(element, points)
         if isinstance(updated, Arrow) and endpoint:
-            binding = binding_for(highlight, target, self.host.tolerance()) if highlight else None
+            binding = resolution.binding if resolution else None
             if i == 0:
                 updated = replace(updated, start_binding=binding)
             else:
@@ -581,15 +588,14 @@ class LinearTool(Tool):
         self._dragging = False
         self._multi = False
         self._press_screen = Point(0, 0)
-        self._start_target: Element | None = None
-        self._end_target: Element | None = None
+        self._start: Resolution | None = None
+        self._end: Resolution | None = None
         self._element: Line | Arrow | None = None
 
-    def _bind_target(self, p: Point) -> Element | None:
-        if not self._arrow:
+    def _resolve(self, p: Pointer, other: Resolution | None = None) -> Resolution | None:
+        if not self._arrow or p.ctrl:
             return None
-        # Arrows bind from a bit further away than clicks hit, so they connect easily.
-        return find_target(self.session.document, p, self.host.tolerance() * 2)
+        return resolve_binding(self.session.document, p.world, self.host.tolerance(), other=other)
 
     def press(self, p: Pointer) -> None:
         if self._multi:
@@ -599,8 +605,8 @@ class LinearTool(Tool):
                 return
             self._points.append(self._points[-1])
             return
-        self._start_target = self._bind_target(p.world)
-        start = p.world if self._start_target is not None else self.snapped(p)
+        self._start = self._resolve(p)
+        start = p.world if self._start is not None else self.snapped(p)
         self._points = [start, start]
         self._dragging = True
         self._press_screen = p.screen
@@ -614,22 +620,21 @@ class LinearTool(Tool):
         if self._multi and self._points:
             self._track(p)
         else:
-            self.host.set_highlight(self._bind_target(p.world))
+            resolution = self._resolve(p)
+            self.host.set_highlight(resolution.target if resolution else None)
 
     def _track(self, p: Pointer) -> None:
         anchor = self._points[-2]
-        self._end_target = self._bind_target(p.world)
-        if self._end_target is not None and self._end_target is not self._start_target:
+        self._end = self._resolve(p, self._start)
+        if self._end is not None:
             point = p.world
             self.host.set_guides(())
         elif p.shift:
-            self._end_target = None
             point = constrain_angle(anchor, p.world)
         else:
-            self._end_target = None
             exclude = {self._element.id} if self._element else set()
             point = self.snapped(p, exclude)
-        self.host.set_highlight(self._end_target)
+        self.host.set_highlight(self._end.target if self._end else None)
         self._points[-1] = point
         self._update_preview()
 
@@ -669,17 +674,8 @@ class LinearTool(Tool):
             self._element = commands.make_linear(self._arrow, points, style)
         element = with_world_points(self._element, points)
         if isinstance(element, Arrow):
-            tolerance = self.host.tolerance()
-            start = (
-                binding_for(self._start_target, points[0], tolerance)
-                if self._start_target
-                else None
-            )
-            end = (
-                binding_for(self._end_target, points[-1], tolerance)
-                if self._end_target is not None and self._end_target is not self._start_target
-                else None
-            )
+            start = self._start.binding if self._start else None
+            end = self._end.binding if self._end else None
             element = replace(element, start_binding=start, end_binding=end)
             element = rebound(self.session.document, element)
         return element
@@ -711,8 +707,8 @@ class LinearTool(Tool):
         self._dragging = False
         self._multi = False
         self._element = None
-        self._start_target = None
-        self._end_target = None
+        self._start = None
+        self._end = None
         super().cancel()
 
     def cancel(self) -> None:
