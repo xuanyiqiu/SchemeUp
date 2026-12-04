@@ -7,11 +7,12 @@ jumps and undo while typing. Excalidraw does the same with an HTML textarea.
 
 from __future__ import annotations
 
+import math
 from collections.abc import Callable
 
 from PySide6.QtCore import QRectF, Qt, Signal
 from PySide6.QtGui import QColor, QFocusEvent, QFont, QKeyEvent, QPalette, QTextCursor, QTextOption
-from PySide6.QtWidgets import QFrame, QTextEdit, QWidget
+from PySide6.QtWidgets import QApplication, QFrame, QTextEdit, QWidget
 
 
 class TextEditor(QTextEdit):
@@ -32,6 +33,7 @@ class TextEditor(QTextEdit):
         self.setTabChangesFocus(False)
         self._element_id: str | None = None
         self._layout: Callable[[str], QRectF] | None = None
+        self._companions: list[QWidget] = []
         self.textChanged.connect(self._relayout)
         self.hide()
 
@@ -50,12 +52,25 @@ class TextEditor(QTextEdit):
     ) -> None:
         self._element_id = element_id
         self._layout = layout
+        self.restyle(font, color, alignment)
+        self.blockSignals(True)
+        self.setPlainText(text)
+        self.blockSignals(False)
+        self.moveCursor(QTextCursor.MoveOperation.End)
+        self._relayout()
+        self.show()
+        self.raise_()
+        self.setFocus(Qt.FocusReason.OtherFocusReason)
+
+    def restyle(self, font: QFont, color: QColor, alignment: Qt.AlignmentFlag) -> None:
+        """Change how the text looks, keeping its content and cursor."""
         # The app-wide stylesheet sets a font size on every QWidget, and style sheets win
         # over setFont(). Putting the size in this widget's own sheet, which is more
         # specific, keeps what you type the same size as what the canvas will draw.
         self.setStyleSheet(
             "#canvasTextEditor { background: transparent; border: none; padding: 0;"
-            f" font-family: '{font.family()}'; font-size: {font.pixelSize()}px; }}"
+            f" font-family: '{font.family()}'; font-size: {font.pixelSize()}px;"
+            f" color: {color.name()}; }}"
         )
         self.setFont(font)
         self.document().setDefaultFont(font)
@@ -65,14 +80,11 @@ class TextEditor(QTextEdit):
         option = QTextOption(alignment)
         option.setWrapMode(QTextOption.WrapMode.WrapAtWordBoundaryOrAnywhere)
         self.document().setDefaultTextOption(option)
-        self.blockSignals(True)
-        self.setPlainText(text)
-        self.blockSignals(False)
-        self.moveCursor(QTextCursor.MoveOperation.End)
         self._relayout()
-        self.show()
-        self.raise_()
-        self.setFocus(Qt.FocusReason.OtherFocusReason)
+
+    def keep_focus_loss_from_ending(self, widget: QWidget) -> None:
+        """Do not end the edit when focus moves into `widget` (the style panel)."""
+        self._companions.append(widget)
 
     def refresh(self) -> None:
         """Re-place the editor, for example after the camera moved."""
@@ -83,7 +95,14 @@ class TextEditor(QTextEdit):
         if self._layout is None:
             return
         rect = self._layout(self.toPlainText())
-        self.setGeometry(rect.toAlignedRect())
+        target = rect.toAlignedRect()
+        self.setGeometry(target)
+        # The tight box of the final drawing can be a pixel shorter than the editor's own
+        # line boxes; never clip the last line or its descenders.
+        needed = math.ceil(self.document().size().height())
+        if needed > target.height():
+            target.setHeight(needed)
+            self.setGeometry(target)
 
     def commit(self) -> None:
         if self._element_id is None:
@@ -112,5 +131,9 @@ class TextEditor(QTextEdit):
 
     def focusOutEvent(self, event: QFocusEvent) -> None:
         super().focusOutEvent(event)
-        if event.reason() != Qt.FocusReason.PopupFocusReason:
-            self.commit()
+        if event.reason() == Qt.FocusReason.PopupFocusReason:
+            return
+        target = QApplication.focusWidget()
+        if target is not None and any(w.isAncestorOf(target) for w in self._companions):
+            return
+        self.commit()

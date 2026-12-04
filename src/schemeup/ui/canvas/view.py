@@ -12,7 +12,7 @@ import base64
 import json
 import math
 from collections.abc import Callable, Iterable
-from dataclasses import replace
+from dataclasses import fields, replace
 
 from PySide6.QtCore import (
     QByteArray,
@@ -32,6 +32,7 @@ from PySide6.QtGui import (
     QDragEnterEvent,
     QDropEvent,
     QFocusEvent,
+    QFont,
     QGuiApplication,
     QImage,
     QKeyEvent,
@@ -76,8 +77,14 @@ from schemeup.domain.snapping import Guide, SheetSnap, SnapTargets
 from schemeup.domain.spatial import SpatialHash
 from schemeup.domain.structure_edit import Control
 from schemeup.domain.structures import StructureError, StructureKind, build, recentered
-from schemeup.domain.style import FontFamily, TextAlign
-from schemeup.domain.text import ARROW_LABEL_MAX_WIDTH, arrow_label_center, label_area, place_block
+from schemeup.domain.style import FontFamily, Style, TextAlign
+from schemeup.domain.text import (
+    ARROW_LABEL_MAX_WIDTH,
+    arrow_label_center,
+    fit_text,
+    label_area,
+    place_block,
+)
 from schemeup.rendering.fonts import canvas_font
 from schemeup.rendering.images import AssetImages
 from schemeup.rendering.scene import SceneRenderer, fitted_block
@@ -244,6 +251,8 @@ class CanvasView(QWidget):
         self.text_editor = TextEditor(self)
         self.text_editor.finished.connect(self._text_finished)
         self._new_text: Text | None = None
+        self._new_text_base = session.style
+        self.text_editor.textChanged.connect(self.update)
 
         self.recenter_button = QToolButton(self)
         self.recenter_button.setText(self.tr("Back to content"))
@@ -303,6 +312,7 @@ class CanvasView(QWidget):
     def set_theme(self, theme: Theme) -> None:
         self._theme = theme
         self._style_overlays()
+        self._restyle_editor()
         self.update()
 
     def set_assets(self, assets: AssetStore | None) -> None:
@@ -527,22 +537,69 @@ class CanvasView(QWidget):
             Point(world.x, world.y - line / 2), "", replace(style, text_align=TextAlign.LEFT)
         )
         self._new_text = text
+        self._new_text_base = style
         self._begin_text(text, "")
 
     def _begin_text(self, element: Element, text: str) -> None:
-        style = element.style
-        zoom = self._camera.zoom
-        font = canvas_font(style.font_family, style.font_size * zoom)
+        font, color, alignment = self._editor_look(element.style)
+        self.text_editor.begin(
+            element.id, text, font, color, alignment, lambda t: self._text_rect(element.id, t)
+        )
+        self.update()
+
+    def _editor_look(self, style: Style) -> tuple[QFont, QColor, Qt.AlignmentFlag]:
+        font = canvas_font(style.font_family, style.font_size * self._camera.zoom)
         color = self._renderer.color(style.stroke_color, self.dark)
         alignment = {
             TextAlign.LEFT: Qt.AlignmentFlag.AlignLeft,
             TextAlign.CENTER: Qt.AlignmentFlag.AlignHCenter,
             TextAlign.RIGHT: Qt.AlignmentFlag.AlignRight,
         }[style.text_align]
-        self.text_editor.begin(
-            element.id, text, font, color, alignment, lambda t: self._text_rect(element.id, t)
-        )
+        return font, color, alignment
+
+    def _restyle_editor(self) -> None:
+        """Make the open editor look like the element will once it is drawn."""
+        editing = self.text_editor.element_id
+        if editing is None:
+            return
+        new_text = self._new_text
+        if new_text is not None and new_text.id == editing:
+            # Apply only what the style panel changed, so a new text keeps its left alignment
+            # until someone picks another one.
+            current = self._session.style
+            changed = {
+                f.name: getattr(current, f.name)
+                for f in fields(Style)
+                if getattr(current, f.name) != getattr(self._new_text_base, f.name)
+            }
+            self._new_text_base = current
+            if changed:
+                self._new_text = new_text = replace(
+                    new_text, style=replace(new_text.style, **changed)
+                )
+            style = new_text.style
+        else:
+            element = self._session.document.get(editing)
+            if element is None:
+                return
+            style = element.style
+        self.text_editor.restyle(*self._editor_look(style))
         self.update()
+
+    def live_text_bounds(self) -> Rect | None:
+        """World rect of the text being typed, as it is laid out right now."""
+        live = self._live_text(self._session.document)
+        return None if live is None else Rect(live.x, live.y, live.width, live.height)
+
+    def _live_text(self, document: Document) -> Text | None:
+        """The text element being typed, sized to what the editor holds so far."""
+        editing = self.text_editor.element_id
+        element = document.get(editing) if editing else None
+        if not isinstance(element, Text):
+            return None
+        return fit_text(
+            replace(element, text=self.text_editor.toPlainText()), self._session.measurer
+        )
 
     def _text_rect(self, element_id: str, text: str) -> QRectF:
         """Screen rect for the editor while typing `text` into `element_id`."""
@@ -837,7 +894,7 @@ class CanvasView(QWidget):
             show_handles = self._tool.kind == ToolKind.SELECT and editing is None
             paint_selection(
                 painter,
-                document,
+                self._document_with_live_text(document),
                 selection,
                 self._camera,
                 self._theme.selection,
@@ -851,6 +908,13 @@ class CanvasView(QWidget):
         if not document.order and editing is None:
             self._paint_empty_hint(painter)
         painter.end()
+
+    def _document_with_live_text(self, document: Document) -> Document:
+        """`document`, with the text being typed sized to what is in the editor so far."""
+        live = self._live_text(document)
+        if live is None:
+            return document
+        return document.with_elements({live.id: live}, order=document.order)
 
     def _editing_bottom(self) -> float | None:
         """World y of the bottom of the text being typed, which may run past the last page."""
@@ -1272,6 +1336,8 @@ class CanvasView(QWidget):
             self._indexed = document
 
     def _on_session_change(self, change: Change) -> None:
+        if change in (Change.STYLE, Change.DOCUMENT):
+            self._restyle_editor()
         if change == Change.DOCUMENT:
             self._sync_index()
             self._renderer.prune(self._session.document)
