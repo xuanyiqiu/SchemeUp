@@ -65,9 +65,11 @@ from schemeup.domain.elements import (
     ShapeBase,
     Text,
     element_bounds,
+    translated,
     world_points,
 )
 from schemeup.domain.export_layout import off_page_ids, pages_of, touches_pages
+from schemeup.domain.free_space import room_near
 from schemeup.domain.geometry import Point, Rect, Size
 from schemeup.domain.hit import is_inside, topmost_at
 from schemeup.domain.kinetics import Inertia, Spring, VelocityTracker
@@ -76,7 +78,13 @@ from schemeup.domain.sheets import Sheet, sheet_for
 from schemeup.domain.snapping import Guide, SheetSnap, SnapTargets
 from schemeup.domain.spatial import SpatialHash
 from schemeup.domain.structure_edit import Control
-from schemeup.domain.structures import StructureError, StructureKind, build, recentered
+from schemeup.domain.structures import (
+    StructureError,
+    StructureKind,
+    build,
+    recentered,
+    union_bounds,
+)
 from schemeup.domain.style import FontFamily, Style, TextAlign
 from schemeup.domain.text import (
     ARROW_LABEL_MAX_WIDTH,
@@ -954,7 +962,11 @@ class CanvasView(QWidget):
         except StructureError:
             return False
         center = self._camera.to_world(self._viewport_center())
-        self._session.add(recentered(elements, center), label="Insert structure")
+        placed = recentered(elements, center)
+        # Never drop it on top of what is already in the middle of the view.
+        shift = room_near(self._session.document, union_bounds(placed))
+        placed = [translated(e, shift.x, shift.y) for e in placed]
+        self._session.add(placed, label="Insert structure")
         return True
 
     def add_page(self) -> None:

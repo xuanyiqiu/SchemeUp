@@ -177,3 +177,13 @@ def test_boxes_keep_their_size_after_the_editor_fits_their_labels(window: MainWi
     canvas.insert_structure(StructureKind.ARRAY, "1, 2, 3")
     boxes = [e for e in canvas.session.document.ordered() if isinstance(e, Rectangle)]
     assert {round(b.height) for b in boxes} == {44}
+
+
+def test_a_second_structure_is_not_dropped_on_top_of_the_first(window: MainWindow) -> None:
+    window.new_note(None, "blank")
+    canvas = window.editor.canvas
+    assert canvas.insert_structure(StructureKind.GRAPH, "A-B, B-C, C-A")
+    first = canvas.session.document.ordered()
+    assert canvas.insert_structure(StructureKind.NODE, "")
+    node = canvas.session.document.ordered()[-1]
+    assert not any(element_bounds(node).intersects(element_bounds(e)) for e in first)
