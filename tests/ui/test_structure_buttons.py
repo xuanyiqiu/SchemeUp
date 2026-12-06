@@ -165,3 +165,86 @@ def test_every_button_has_a_tooltip() -> None:
     for kind in StructureKind:
         for op in StructureOp:
             assert tip(Control("x", op, Point(0, 0)), kind)
+
+
+def lone_node(window: MainWindow, label: str = "") -> tuple[CanvasView, Ellipse]:
+    window.new_note(None, "blank")
+    canvas = window.editor.canvas
+    canvas.insert_structure(StructureKind.NODE, label)
+    canvas.fit_content()
+    node = next(e for e in canvas.session.document.ordered() if isinstance(e, Ellipse))
+    return canvas, node
+
+
+def test_a_free_node_shows_its_buttons_when_selected(window: MainWindow) -> None:
+    canvas, node = lone_node(window)
+    canvas.session.select(())
+    assert canvas._structure_buttons.shown() is None
+    canvas.session.select([node.id])
+    shown = canvas._structure_buttons.shown()
+    assert shown is not None
+    assert {c.op for c in shown.controls} == {StructureOp.ADD_NEIGHBOUR, StructureOp.DELETE}
+
+
+def test_a_free_node_shows_its_buttons_when_hovered(window: MainWindow) -> None:
+    canvas, node = lone_node(window)
+    canvas.session.select(())
+    centre = canvas.camera.to_screen(Point(node.center.x, node.center.y))
+    Mouse(canvas).move(centre.x, centre.y)
+    assert canvas._structure_buttons.shown() is not None
+    Mouse(canvas).move(5, 5)
+    assert canvas._structure_buttons.shown() is None
+
+
+def test_selecting_other_things_along_with_a_node_hides_its_buttons(window: MainWindow) -> None:
+    canvas, node = lone_node(window)
+    canvas.set_tool(ToolKind.RECTANGLE)
+    Mouse(canvas).drag(20, 20, 60, 50)
+    canvas.set_tool(ToolKind.SELECT)
+    other = next(e for e in canvas.session.document.ordered() if isinstance(e, Rectangle))
+    canvas.session.select([node.id, other.id])
+    assert canvas._structure_buttons.shown() is None
+
+
+def test_the_plus_on_a_free_node_adds_a_neighbour_and_moves_nothing(window: MainWindow) -> None:
+    canvas, node = lone_node(window, "A")
+    canvas.session.select([node.id])
+    shown = canvas._structure_buttons.shown()
+    assert shown is not None
+    plus = next(c for c in shown.controls if c.op is StructureOp.ADD_NEIGHBOUR)
+    click(canvas, plus)
+    document = canvas.session.document
+    circles = [e for e in document.ordered() if isinstance(e, Ellipse)]
+    assert len(circles) == 2
+    kept = document.get(node.id)
+    assert kept is not None and (kept.x, kept.y) == (node.x, node.y)
+    new = next(c for c in circles if c.id != node.id)
+    assert canvas.session.selection == {new.id}
+    assert canvas.text_editor.element_id == new.id
+
+
+def test_the_minus_on_a_free_node_deletes_just_that_node(window: MainWindow) -> None:
+    canvas, node = lone_node(window, "A")
+    canvas.session.select([node.id])
+    shown = canvas._structure_buttons.shown()
+    assert shown is not None
+    click(canvas, next(c for c in shown.controls if c.op is StructureOp.DELETE))
+    assert len(canvas.session.document) == 0
+    assert canvas.session.selection == frozenset()
+
+
+def test_a_map_row_is_added_from_a_value_cell(window: MainWindow) -> None:
+    window.new_note(None, "blank")
+    canvas = window.editor.canvas
+    canvas.insert_structure(StructureKind.MAP, "a: 1, b: 2")
+    canvas.fit_content()
+    value = next(
+        e for e in canvas.session.document.ordered() if isinstance(e, Rectangle) and e.label == "1"
+    )
+    canvas.session.select([value.id])
+    shown = canvas._structure_buttons.shown()
+    assert shown is not None
+    click(canvas, next(c for c in shown.controls if c.node_id == value.id))
+    labels = [e.label for e in canvas.session.document.ordered() if isinstance(e, Rectangle)]
+    assert len([x for x in labels if x == ""]) == 2  # the new key and value
+    assert canvas.text_editor.element_id is not None

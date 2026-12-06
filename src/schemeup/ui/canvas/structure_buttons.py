@@ -1,9 +1,10 @@
 """The + and - buttons that appear on a data structure to add and remove its parts.
 
-They show while the pointer is over a structure, or while it is selected, and sit on the
-corners of its cells and nodes: a plus at the top right adds, a minus at the bottom left
-removes. Where a corner does not make sense (matrix rows and columns, tree children)
-the structure puts them where they are clearest; see `structure_edit.controls`.
+They show while the pointer is over a cell or node of a structure, or while one is
+selected, and sit on the corners of its cells and nodes: a plus at the top right adds, a
+minus at the bottom left removes. Where a corner does not make sense (matrix rows and
+columns, tree children) the structure puts them where they are clearest; see
+`structure_edit.controls`.
 """
 
 from __future__ import annotations
@@ -16,6 +17,7 @@ from PySide6.QtCore import QCoreApplication, QPointF, Qt
 from PySide6.QtGui import QColor, QPainter, QPen
 
 from schemeup.domain.document import Document
+from schemeup.domain.elements import Arrow, Element, Ellipse, Rectangle
 from schemeup.domain.geometry import Point, Rect
 from schemeup.domain.structure_edit import (
     KINDS,
@@ -49,7 +51,8 @@ ADDING = (
 @dataclass(slots=True)
 class _Shown:
     document: Document
-    group: str
+    nodes: frozenset[str]  # the value shapes of the structure, so any of them finds this again
+    members: frozenset[str]  # every element that belongs to it
     kind: StructureKind | None
     controls: list[Control]
     bounds: Rect | None
@@ -63,6 +66,8 @@ def tip(control: Control, kind: StructureKind | None) -> str:
         case StructureOp.INSERT_AFTER:
             if kind is StructureKind.STACK:
                 return tr(ctx, "Push a value on top")
+            if kind is StructureKind.MAP:
+                return tr(ctx, "Insert an entry after this one")
             return tr(ctx, "Insert a cell after this one")
         case StructureOp.INSERT_BEFORE:
             return tr(ctx, "Insert a cell before this one")
@@ -71,6 +76,8 @@ def tip(control: Control, kind: StructureKind | None) -> str:
                 return tr(ctx, "Delete this node and everything below it")
             if kind is StructureKind.GRAPH:
                 return tr(ctx, "Delete this node and its edges")
+            if kind is StructureKind.MAP:
+                return tr(ctx, "Delete this entry")
             return tr(ctx, "Delete this cell")
         case StructureOp.ADD_LEFT:
             return tr(ctx, "Add a left child")
@@ -91,20 +98,20 @@ def tip(control: Control, kind: StructureKind | None) -> str:
 class StructureButtons:
     def __init__(self, view: CanvasView) -> None:
         self._view = view
-        self._hover_group: str | None = None
+        self._hover_node: str | None = None
         self._hover_control: Control | None = None
         self._cache: _Shown | None = None
 
     # Which structure has buttons
 
-    def _selection_group(self) -> str | None:
+    def _selection_node(self) -> str | None:
+        """A value shape of the structure the selection is part of, if it is only that."""
         session = self._view.session
-        groups: set[str | None] = set()
         for element_id in session.selection:
             element = session.document.get(element_id)
-            groups.add(element.group_ids[0] if element is not None and element.group_ids else None)
-        only = next(iter(groups)) if len(groups) == 1 else None
-        return only
+            if isinstance(element, Rectangle | Ellipse) and element.structure in KINDS:
+                return element_id
+        return None
 
     def _available(self) -> bool:
         view = self._view
@@ -114,32 +121,57 @@ class StructureButtons:
         """The structure whose buttons are showing, if any."""
         if not self._available():
             return None
-        group = self._hover_group or self._selection_group()
-        if group is None:
+        node = self._hover_node
+        selected = node is None
+        if node is None:
+            node = self._selection_node()
+        if node is None:
             return None
         document = self._view.session.document
         cached = self._cache
-        if cached is None or cached.group != group or cached.document is not document:
-            cached = self._load(document, group)
+        if cached is None or cached.document is not document or node not in cached.nodes:
+            cached = self._load(document, node)
             self._cache = cached
+        if selected and not self._view.session.selection <= cached.members:
+            return None  # something else is selected along with it
         return cached if cached.controls else None
 
     @staticmethod
-    def _load(document: Document, group: str) -> _Shown:
-        node = next(
-            (
-                e
-                for e in document.ordered()
-                if e.structure in KINDS and e.group_ids and e.group_ids[0] == group
-            ),
-            None,
-        )
-        reading = read(document, node.id) if node is not None else None
+    def _load(document: Document, node_id: str) -> _Shown:
+        reading = read(document, node_id)
         if reading is None:
-            return _Shown(document, group, None, [], None)
+            single = frozenset({node_id})
+            return _Shown(document, single, single, None, [], None)
         return _Shown(
-            document, group, reading.kind, controls(reading), union_bounds(reading.members)
+            document,
+            frozenset(reading.locators),
+            frozenset(e.id for e in reading.members),
+            reading.kind,
+            controls(reading),
+            union_bounds(reading.members),
         )
+
+    def _node_under(self, element: Element | None) -> str | None:
+        """The value shape a hovered element stands for: itself, an arrow's source, or a cell
+        in the same group (a caption, say)."""
+        document = self._view.session.document
+        if isinstance(element, Rectangle | Ellipse) and element.structure in KINDS:
+            return element.id
+        if isinstance(element, Arrow) and element.start_binding is not None:
+            return self._node_under(document.get(element.start_binding.element_id))
+        if element is not None and element.group_ids:
+            group = element.group_ids[0]
+            return next(
+                (
+                    e.id
+                    for e in document.ordered()
+                    if group in e.group_ids
+                    and isinstance(e, Rectangle | Ellipse)
+                    and e.structure in KINDS
+                ),
+                None,
+            )
+        return None
 
     # Pointer
 
@@ -153,13 +185,12 @@ class StructureButtons:
                 current.bounds is not None and current.bounds.inflated(reach).contains(world)
             )
             if not inside:
-                element = self._view.hit(world)
-                group = element.group_ids[0] if element is not None and element.group_ids else None
-                if group != self._hover_group:
-                    self._hover_group = group
+                node = self._node_under(self._view.hit(world))
+                if node != self._hover_node:
+                    self._hover_node = node
                     changed = True
-        elif self._hover_group is not None:
-            self._hover_group = None
+        elif self._hover_node is not None:
+            self._hover_node = None
             changed = True
         control = self.button_at(screen)
         if control != self._hover_control:
@@ -168,8 +199,8 @@ class StructureButtons:
         return changed
 
     def clear_hover(self) -> None:
-        if self._hover_group is not None or self._hover_control is not None:
-            self._hover_group = None
+        if self._hover_node is not None or self._hover_control is not None:
+            self._hover_node = None
             self._hover_control = None
             self._view.update()
 

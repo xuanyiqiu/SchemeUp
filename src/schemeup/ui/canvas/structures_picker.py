@@ -31,7 +31,8 @@ PREVIEW_PADDING = 18.0
 
 
 class StructurePicker(QFrame):
-    # The kind and the text to draw; the text is never empty (an empty field means the example).
+    # The kind and the text to draw; the text is never empty (an empty field means the example),
+    # except for a node, whose example is no label at all.
     insert_requested = Signal(object, str)
 
     def __init__(self, theme: Theme, parent: QWidget | None = None) -> None:
@@ -50,8 +51,10 @@ class StructurePicker(QFrame):
             StructureKind.DOUBLY_LINKED_LIST: self.tr("Doubly linked"),
             StructureKind.STACK: self.tr("Stack"),
             StructureKind.QUEUE: self.tr("Queue"),
+            StructureKind.MAP: self.tr("Map"),
             StructureKind.TREE: self.tr("Binary tree"),
             StructureKind.GRAPH: self.tr("Graph"),
+            StructureKind.NODE: self.tr("Node"),
         }
         self._hints = {
             StructureKind.ARRAY: self.tr("Values separated by commas. Indices are added."),
@@ -60,9 +63,13 @@ class StructurePicker(QFrame):
             StructureKind.DOUBLY_LINKED_LIST: self.tr("Values in order, linked both ways."),
             StructureKind.STACK: self.tr("The first value is the bottom, the last is the top."),
             StructureKind.QUEUE: self.tr("The first value is the front, the last is the back."),
+            StructureKind.MAP: self.tr("Pairs key: value, separated by commas."),
             StructureKind.TREE: self.tr("Level order, as in LeetCode. Use null for a gap."),
             StructureKind.GRAPH: self.tr(
                 "Edges like A-B, or A->B for a direction, A-B:5 for a weight."
+            ),
+            StructureKind.NODE: self.tr(
+                "An empty node. Type a value to label it, or leave it blank."
             ),
         }
 
@@ -147,7 +154,7 @@ class StructurePicker(QFrame):
     def choose(self, kind: StructureKind) -> None:
         self._kind = kind
         self._chips[kind].setChecked(True)
-        self._field.setPlaceholderText(EXAMPLES[kind])
+        self._field.setPlaceholderText(EXAMPLES[kind] or self.tr("Label (optional)"))
         self._hint.setText(self._hints[kind])
         self._refresh()
 
@@ -203,7 +210,7 @@ class StructurePicker(QFrame):
         shown = self._field.text().strip()
         self._status.setText(
             self.tr("Enter inserts it in the middle of the view")
-            if shown
+            if shown or not EXAMPLES[self._kind]
             else self.tr("Example shown. Type your own values.")
         )
 

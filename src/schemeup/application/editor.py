@@ -302,7 +302,8 @@ class EditorSession:
             )
 
     def edit_structure(self, node_id: str, op: StructureOp) -> str | None:
-        """Add or remove a part of a data structure, redrawing it in place as one change.
+        """Add or remove a part of a data structure as one change (cell structures are redrawn
+        in place, node structures only gain or lose the nodes and arrows concerned).
 
         Returns the new value shape, so its text can be typed straight away, or None when
         nothing was added (or the structure could not be edited)."""
@@ -310,9 +311,10 @@ class EditorSession:
         if result is None:
             return None
         changes = commands.delete(self._document, result.remove)
+        changes.update({e.id: e for e in result.update})
         changes.update({e.id: e for e in result.add})
         changes = self.refit(changes)
-        self.commit(changes, "Edit structure", selection=[e.id for e in result.add])
+        self.commit(changes, "Edit structure", selection=result.select)
         return result.focus
 
     def add_page(self) -> Rect | None:

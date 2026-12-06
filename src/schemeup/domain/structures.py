@@ -1,8 +1,10 @@
-"""Data structures drawn from a line of text: arrays, linked lists, trees, graphs.
+"""Data structures drawn from a line of text: arrays, linked lists, trees, graphs, maps.
 
 `build` turns something like "3, 1, 4, 1, 5" or "1,2,3,null,4" into shapes, arrows
-bound to them and small captions, all in one group, so a diagram of a structure
-costs a few seconds of typing instead of a few minutes of dragging boxes.
+bound to them and small captions, so a diagram of a structure costs a few seconds of
+typing instead of a few minutes of dragging boxes. Cell-based structures (arrays,
+matrices, stacks, queues, maps) come as one group. Node-based ones (lists, trees,
+graphs) come as independent nodes and arrows that the user can move and connect freely.
 
 The drawing itself works from a model (values, rows, a tree, a graph), which is
 also what `structure_edit` reads back from the canvas and changes when a cell or a
@@ -61,8 +63,10 @@ class StructureKind(StrEnum):
     DOUBLY_LINKED_LIST = "doubly-linked-list"
     STACK = "stack"
     QUEUE = "queue"
+    MAP = "map"
     TREE = "tree"
     GRAPH = "graph"
+    NODE = "node"  # one empty node; it is tagged as a graph node and joins whatever it is linked to
 
 
 # A sample line for each kind: the picker's placeholder, and what it draws when you press Enter
@@ -74,9 +78,22 @@ EXAMPLES: dict[StructureKind, str] = {
     StructureKind.DOUBLY_LINKED_LIST: "1, 2, 3, 4",
     StructureKind.STACK: "1, 2, 3",
     StructureKind.QUEUE: "1, 2, 3",
+    StructureKind.MAP: "apple: 3, pear: 5, fig: 1",
     StructureKind.TREE: "1, 2, 3, null, 4, 5, 6",
     StructureKind.GRAPH: "A-B, B-C, C-A, A->D",
+    StructureKind.NODE: "",
 }
+
+# Drawn as independent nodes and arrows; every other kind is one group of cells.
+FREE_KINDS = frozenset(
+    {
+        StructureKind.LINKED_LIST,
+        StructureKind.DOUBLY_LINKED_LIST,
+        StructureKind.TREE,
+        StructureKind.GRAPH,
+        StructureKind.NODE,
+    }
+)
 
 
 class StructureError(ValueError):
@@ -108,7 +125,8 @@ class GraphModel:
 
 
 # What a structure of each kind is made of: a list of values (array, linked lists, stack,
-# queue), a list of rows (matrix), the root of a tree, or a graph.
+# queue, node), a list of rows (matrix; map, as [key, value] pairs), the root of a tree, or a
+# graph.
 type Model = list[str] | list[list[str]] | TreeNode | GraphModel
 
 
@@ -188,6 +206,15 @@ def _parse_graph(text: str) -> GraphModel:
     return GraphModel(labels, edges)
 
 
+_PAIR = re.compile(r"\s*(?:=>|->|:|=)\s*")
+
+
+def _split_entry(entry: str) -> list[str]:
+    """`key: value` as [key, value]; a lone word is a key with an empty value."""
+    key, *rest = _PAIR.split(entry.strip(), maxsplit=1)
+    return [key.strip(), rest[0].strip() if rest else ""]
+
+
 def parse(kind: StructureKind, text: str) -> Model:
     """The model a line of text describes; `StructureError` says what is wrong with it."""
     match kind:
@@ -195,6 +222,12 @@ def parse(kind: StructureKind, text: str) -> Model:
             rows = [_words(r) for r in re.split(r"[;\n/]", text) if r.strip()]
             _check_size(sum(len(r) for r in rows))
             return rows
+        case StructureKind.MAP:
+            entries = [_split_entry(e) for e in re.split(r"[,;\n]+", text) if e.strip()]
+            _check_size(len(entries))
+            return entries
+        case StructureKind.NODE:
+            return [text.strip()]
         case StructureKind.GRAPH:
             graph = _parse_graph(text)
             _check_size(len(graph.labels))
@@ -221,7 +254,7 @@ def _node_style(base: Style) -> Style:
     return base
 
 
-def _link_style(base: Style, nodes: Style, heads: tuple[Arrowhead, Arrowhead]) -> Style:
+def link_style(base: Style, nodes: Style, heads: tuple[Arrowhead, Arrowhead]) -> Style:
     return replace(
         base,
         stroke_color=nodes.stroke_color,
@@ -291,7 +324,7 @@ def _empty_marker(rect: Rect, base: Style, nodes: Style) -> Element:
     return _shape(ShapeKind.RECTANGLE, rect, "null", replace(style, font_size=base.font_size * 0.8))
 
 
-def _link(
+def link(
     source: Element,
     target: Element,
     style: Style,
@@ -299,7 +332,7 @@ def _link(
     source_anchor: Point = CENTER,
     target_anchor: Point = CENTER,
     label: str = "",
-) -> Element:
+) -> Arrow:
     start = Binding(element_id=source.id, anchor=source_anchor, gap=DEFAULT_GAP)
     end = Binding(element_id=target.id, anchor=target_anchor, gap=DEFAULT_GAP)
     points = [
@@ -352,18 +385,54 @@ def _matrix(rows: list[list[str]], base: Style) -> Built:
     return built
 
 
+def _map(rows: list[list[str]], base: Style) -> Built:
+    """Two columns: the keys in node style, and their values beside them without a fill."""
+    nodes = _node_style(base)
+    values = replace(nodes, fill_color=TRANSPARENT)
+    key_width = _cell_width([r[0] for r in rows], base.font_size)
+    value_width = _cell_width([r[1] for r in rows], base.font_size)
+    cap = _caption_style(base).font_size * 1.4
+    built = Built([], {})
+    for i, (key, value) in enumerate(rows):
+        y = i * CELL_HEIGHT
+        built.nodes[(i, 0)] = _node(
+            StructureKind.MAP, ShapeKind.RECTANGLE, Rect(0, y, key_width, CELL_HEIGHT), key, nodes
+        )
+        built.nodes[(i, 1)] = _node(
+            StructureKind.MAP,
+            ShapeKind.RECTANGLE,
+            Rect(key_width, y, value_width, CELL_HEIGHT),
+            value,
+            values,
+        )
+    built.elements += list(built.nodes.values())
+    built.elements.append(_caption("key", Rect(0, -cap - 4, key_width, cap), base))
+    built.elements.append(_caption("value", Rect(key_width, -cap - 4, value_width, cap), base))
+    return built
+
+
+def _single_node(label: str, base: Style) -> Built:
+    """One empty-looking graph node, as big as a node holding a short label."""
+    nodes = _node_style(base)
+    size = _circle_size(["00", label], base.font_size)
+    node = _node(StructureKind.GRAPH, ShapeKind.ELLIPSE, Rect(0, 0, size, size), label, nodes)
+    return Built([node], {0: node})
+
+
 def _linked_list(words: list[str], base: Style, doubly: bool) -> Built:
     kind = StructureKind.DOUBLY_LINKED_LIST if doubly else StructureKind.LINKED_LIST
     nodes = _node_style(base)
     heads = (Arrowhead.ARROW if doubly else Arrowhead.NONE, Arrowhead.ARROW)
-    links = _link_style(base, nodes, heads)
+    links = link_style(base, nodes, heads)
     w = _cell_width(words, base.font_size)
     step = w + NODE_GAP
     first = 0.0 if not doubly else NODE_GAP + MIN_CELL_WIDTH
     built = Built([], {})
+    head_group = (new_id(),)  # the "head" caption travels with the first node
     for i, word in enumerate(words):
         rect = Rect(first + i * step, 0, w, CELL_HEIGHT)
-        built.nodes[i] = _node(kind, ShapeKind.RECTANGLE, rect, word, nodes)
+        node = _node(kind, ShapeKind.RECTANGLE, rect, word, nodes)
+        built.nodes[i] = replace(node, group_ids=head_group) if i == 0 else node
     shapes = list(built.nodes.values())
     end = _empty_marker(
         Rect(first + len(words) * step, CELL_HEIGHT * 0.1, MIN_CELL_WIDTH, CELL_HEIGHT * 0.8),
@@ -379,8 +448,9 @@ def _linked_list(words: list[str], base: Style, doubly: bool) -> Built:
         chain.insert(0, start)
         built.elements.append(start)
     for a, b in itertools.pairwise(chain):
-        built.elements.append(_link(a, b, links, source_anchor=RIGHT_SIDE, target_anchor=LEFT_SIDE))
-    built.elements.append(_caption("head", Rect(shapes[0].x, -26, w, 20), base))
+        built.elements.append(link(a, b, links, source_anchor=RIGHT_SIDE, target_anchor=LEFT_SIDE))
+    caption = _caption("head", Rect(shapes[0].x, -26, w, 20), base)
+    built.elements.append(replace(caption, group_ids=head_group))
     return built
 
 
@@ -400,7 +470,7 @@ def _stack(words: list[str], base: Style) -> Built:
     pointer = commands.make_linear(
         True,
         [Point(w + 46, middle), Point(w + 8, middle)],
-        _link_style(base, nodes, (Arrowhead.NONE, Arrowhead.ARROW)),
+        link_style(base, nodes, (Arrowhead.NONE, Arrowhead.ARROW)),
     )
     built.elements += [pointer, _caption("top", Rect(w + 48, middle - 10, 40, 20), base)]
     return built
@@ -454,11 +524,11 @@ def _tree(root: TreeNode, base: Style) -> Built:
         circle = _node(StructureKind.TREE, ShapeKind.ELLIPSE, rect, node.value, nodes)
         built.nodes[node] = circle
         built.elements.append(circle)
-    links = _link_style(base, nodes, (Arrowhead.NONE, Arrowhead.NONE))
+    links = link_style(base, nodes, (Arrowhead.NONE, Arrowhead.NONE))
     for node, _column, _depth in placed:
         for child in (node.left, node.right):
             if child is not None:
-                built.elements.append(_link(built.nodes[node], built.nodes[child], links))
+                built.elements.append(link(built.nodes[node], built.nodes[child], links))
     return built
 
 
@@ -479,9 +549,9 @@ def _graph(graph: GraphModel, base: Style) -> Built:
         if edge.a == edge.b:
             continue  # a loop back to the same node has no sensible straight line
         heads = (Arrowhead.NONE, Arrowhead.ARROW if edge.directed else Arrowhead.NONE)
-        link_style = _link_style(base, nodes, heads)
+        style = link_style(base, nodes, heads)
         built.elements.append(
-            _link(built.nodes[edge.a], built.nodes[edge.b], link_style, label=edge.weight)
+            link(built.nodes[edge.a], built.nodes[edge.b], style, label=edge.weight)
         )
     return built
 
@@ -497,13 +567,18 @@ def build_model(
     group_ids: tuple[str, ...] | None = None,
     frame_id: str | None = None,
 ) -> Built:
-    """Draw `model` around the origin, all of it in one group.
+    """Draw `model` around the origin: cell-based kinds in one group, node-based ones loose
+    (a linked list's head keeps its caption).
 
     `group_ids` and `frame_id` let a redrawn structure keep the groups and the frame
     the old one belonged to."""
     match kind:
         case StructureKind.MATRIX:
             built = _matrix(cast(list[list[str]], model), base)
+        case StructureKind.MAP:
+            built = _map(cast(list[list[str]], model), base)
+        case StructureKind.NODE:
+            built = _single_node(cast(list[str], model)[0], base)
         case StructureKind.GRAPH:
             assert isinstance(model, GraphModel)
             built = _graph(model, base)
@@ -519,8 +594,11 @@ def build_model(
             built = _queue(cast(list[str], model), base)
         case StructureKind.ARRAY:
             built = _array(cast(list[str], model), base)
-    groups = (new_id(),) if group_ids is None else group_ids
-    grouped = {e.id: replace(e, group_ids=groups, frame_id=frame_id) for e in built.elements}
+    if kind in FREE_KINDS:
+        grouped = {e.id: replace(e, frame_id=frame_id) for e in built.elements}
+    else:
+        groups = (new_id(),) if group_ids is None else group_ids
+        grouped = {e.id: replace(e, group_ids=groups, frame_id=frame_id) for e in built.elements}
     return Built(
         [grouped[e.id] for e in built.elements],
         {key: grouped[node.id] for key, node in built.nodes.items()},

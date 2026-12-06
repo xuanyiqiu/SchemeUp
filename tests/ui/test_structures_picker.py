@@ -62,11 +62,10 @@ def test_inserting_draws_one_group_in_the_middle_of_the_view(window: MainWindow)
     window.new_note(None, "blank")
     canvas = window.editor.canvas
     before = len(canvas.session.document)
-    assert canvas.insert_structure(StructureKind.LINKED_LIST, "1 -> 2 -> 3")
+    assert canvas.insert_structure(StructureKind.ARRAY, "1, 2, 3")
     document = canvas.session.document
     added = document.ordered()[before:]
     assert any(isinstance(e, Rectangle) for e in added)
-    assert any(isinstance(e, Arrow) for e in added)
     assert {e.group_ids for e in added} == {added[0].group_ids}
     assert canvas.session.selection == {e.id for e in added}
 
@@ -74,7 +73,34 @@ def test_inserting_draws_one_group_in_the_middle_of_the_view(window: MainWindow)
     for element in added[1:]:
         box = box.union(element_bounds(element))
     middle = canvas.camera.to_world(Point(canvas.width() / 2, canvas.height() / 2))
-    assert abs(box.center.x - middle.x) < 2 and abs(box.center.y - middle.y) < 2
+    # the index captions are measured only once inserted, which nudges the middle a little
+    assert abs(box.center.x - middle.x) < 2 and abs(box.center.y - middle.y) < 10
+
+
+def test_a_linked_list_is_inserted_as_loose_nodes_selected_together(window: MainWindow) -> None:
+    window.new_note(None, "blank")
+    canvas = window.editor.canvas
+    assert canvas.insert_structure(StructureKind.LINKED_LIST, "1 -> 2 -> 3")
+    added = canvas.session.document.ordered()
+    assert any(isinstance(e, Arrow) for e in added)
+    assert sum(1 for e in added if not e.group_ids) >= 5  # nodes, arrows and null on their own
+    assert canvas.session.selection == {e.id for e in added}
+
+
+def test_a_node_is_inserted_empty_or_labelled_and_selected(
+    window: MainWindow, qtbot: QtBot
+) -> None:
+    window.new_note(None, "blank")
+    canvas = window.editor.canvas
+    assert canvas.insert_structure(StructureKind.NODE, "")
+    assert canvas.insert_structure(StructureKind.NODE, "Z")
+    nodes = [e for e in canvas.session.document.ordered() if isinstance(e, Ellipse)]
+    assert [n.label for n in nodes] == ["", "Z"]
+    assert {n.structure for n in nodes} == {"graph"}
+    assert canvas.session.selection == {nodes[1].id}
+    widget = picker(qtbot)
+    widget.choose(StructureKind.NODE)
+    assert widget.text() == "" and widget._insert_button.isEnabled()
 
 
 def test_inserting_is_one_undo_step(window: MainWindow) -> None:
