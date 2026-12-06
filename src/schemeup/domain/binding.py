@@ -25,6 +25,7 @@ from schemeup.domain.hit import is_inside, outline_distance
 CENTER = Point(0.5, 0.5)
 NAMED_ANCHORS = (Point(0.5, 0.0), Point(1.0, 0.5), Point(0.5, 1.0), Point(0.0, 0.5))
 DEFAULT_GAP = 6.0
+MAGNET_FACTOR = 2.5
 
 
 def outline_point(target: Element, toward: Point) -> Point:
@@ -70,24 +71,45 @@ class Resolution:
     binding: Binding
 
 
+def magnet_for(tolerance: float) -> float:
+    """How far outside a shape's outline an arrow end is still pulled onto it."""
+    return tolerance * MAGNET_FACTOR
+
+
 def find_target(
-    document: Document, p: Point, tolerance: float, exclude: frozenset[str] = frozenset()
+    document: Document,
+    p: Point,
+    tolerance: float,
+    exclude: frozenset[str] = frozenset(),
+    magnet: float | None = None,
 ) -> Element | None:
-    """Topmost shape an arrow end at `p` would bind to, inside it or near its outline."""
+    """The shape an arrow end at `p` would bind to.
+
+    Inside shapes the topmost one wins. Outside all of them, the shape whose outline is
+    nearest within `magnet` (at least `tolerance`) wins."""
+    reach = max(tolerance, magnet or 0.0)
+    nearest: Element | None = None
+    nearest_distance = math.inf
     for element in reversed(document.ordered()):
         if element.id in exclude or not isinstance(element, BINDABLE):
             continue
-        if is_inside(element, p) or outline_distance(element, p) <= tolerance:
+        if is_inside(element, p):
             return element
-    return None
+        distance = outline_distance(element, p)
+        if distance <= reach and distance < nearest_distance:
+            nearest, nearest_distance = element, distance
+    return nearest
 
 
 def binding_for(target: Element, p: Point, tolerance: float) -> Binding:
     """The binding an arrow end dropped at `p` gets.
 
-    Near a side midpoint it snaps there. Near the outline it sticks to the closest
-    point of the outline. Anywhere else inside the shape the end stays exactly where
-    it was dropped and follows the shape."""
+    A data-structure node always aims at its centre, so edges stay tidy when nodes move.
+    Otherwise, near a side midpoint it snaps there. Near the outline it sticks to the
+    closest point of the outline. Anywhere else inside the shape the end stays exactly
+    where it was dropped and follows the shape."""
+    if target.structure:
+        return Binding(element_id=target.id, anchor=CENTER, gap=DEFAULT_GAP)
     for anchor in NAMED_ANCHORS:
         if anchor_point(target, anchor).distance_to(p) <= tolerance * 1.5:
             return Binding(element_id=target.id, anchor=anchor, gap=DEFAULT_GAP)
@@ -109,12 +131,13 @@ def resolve_binding(
     *,
     exclude: frozenset[str] = frozenset(),
     other: Resolution | None = None,
+    magnet: float | None = None,
 ) -> Resolution | None:
     """What an arrow end dropped at `p` binds to, or None to leave it free.
 
     `other` is the resolution of the arrow's opposite end: both ends may not sit on
     the same shape's outline, but fixed points on one shape are fine."""
-    target = find_target(document, p, tolerance, exclude)
+    target = find_target(document, p, tolerance, exclude, magnet)
     if target is None:
         return None
     binding = binding_for(target, p, tolerance)

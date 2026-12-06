@@ -1,3 +1,4 @@
+from dataclasses import replace
 from typing import Any
 
 import pytest
@@ -16,6 +17,7 @@ from schemeup.domain.elements import (
 )
 from schemeup.ui.canvas.tools import ToolKind
 from schemeup.ui.canvas.view import CanvasView
+from tests.ui.conftest import press
 
 
 def only(session: EditorSession, kind: type) -> Any:
@@ -189,3 +191,61 @@ def test_ctrl_places_arrow_ends_without_binding(
     arrow = only(session, Arrow)
     assert arrow.start_binding is None
     assert arrow.end_binding is None
+
+
+def _two_boxes(canvas: CanvasView, mouse: Any) -> None:
+    canvas.set_tool(ToolKind.RECTANGLE)
+    mouse.drag(100, 100, 250, 200)
+    canvas.set_tool(ToolKind.RECTANGLE)
+    mouse.drag(500, 100, 650, 200)
+    canvas.set_tool(ToolKind.SELECT)
+
+
+def test_hovering_a_border_shows_the_cross_cursor(
+    canvas: CanvasView, session: EditorSession, mouse: Any
+) -> None:
+    _two_boxes(canvas, mouse)
+    mouse.move(130, 100)
+    assert canvas.cursor().shape() == Qt.CursorShape.CrossCursor
+    mouse.move(175, 150)
+    assert canvas.cursor().shape() != Qt.CursorShape.CrossCursor
+
+
+def test_double_click_on_a_border_draws_an_edge(
+    canvas: CanvasView, session: EditorSession, mouse: Any
+) -> None:
+    _two_boxes(canvas, mouse)
+    session.adopt_style(replace(session.style, opacity=70))
+    before = len(session.document.ordered())
+    mouse.double_click(130, 100)
+    assert not canvas.text_editor.isVisible()
+    mouse.move(575, 150)
+    mouse.click(575, 150)
+    arrows = [e for e in session.document.ordered() if isinstance(e, Arrow)]
+    assert len(arrows) == 1
+    arrow = arrows[0]
+    assert arrow.start_binding is not None and arrow.end_binding is not None
+    assert arrow.style.opacity == 70
+    assert session.selection == frozenset({arrow.id})
+    assert len(session.document.ordered()) == before + 1
+    session.undo()
+    assert len(session.document.ordered()) == before
+
+
+def test_escape_cancels_the_edge(canvas: CanvasView, session: EditorSession, mouse: Any) -> None:
+    _two_boxes(canvas, mouse)
+    mouse.double_click(130, 100)
+    mouse.move(575, 150)
+    press(canvas, Qt.Key.Key_Escape)
+    mouse.click(575, 150)
+    assert not [e for e in session.document.ordered() if isinstance(e, Arrow)]
+
+
+def test_clicking_back_on_the_start_border_cancels_the_edge(
+    canvas: CanvasView, session: EditorSession, mouse: Any
+) -> None:
+    _two_boxes(canvas, mouse)
+    mouse.double_click(130, 100)
+    mouse.move(130, 198)
+    mouse.click(130, 198)
+    assert not [e for e in session.document.ordered() if isinstance(e, Arrow)]

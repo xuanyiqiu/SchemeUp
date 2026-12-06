@@ -10,17 +10,26 @@ import math
 from collections.abc import Iterable
 from dataclasses import dataclass, replace
 from enum import Enum, StrEnum
+from itertools import pairwise
 from typing import Protocol
 
 from PySide6.QtCore import Qt
 
 from schemeup.application.editor import EditorSession, expand_groups
 from schemeup.domain import commands
-from schemeup.domain.binding import Resolution, rebound, resolve_binding
+from schemeup.domain.binding import (
+    Resolution,
+    binding_for,
+    find_target,
+    magnet_for,
+    rebound,
+    resolve_binding,
+)
 from schemeup.domain.camera import Camera
 from schemeup.domain.commands import Changes, ShapeKind
 from schemeup.domain.document import Document
 from schemeup.domain.elements import (
+    BINDABLE,
     LABELED,
     Arrow,
     Element,
@@ -32,7 +41,7 @@ from schemeup.domain.elements import (
     world_points,
 )
 from schemeup.domain.geometry import Point, Rect
-from schemeup.domain.hit import hit_test, ids_in_rect
+from schemeup.domain.hit import hit_test, ids_in_rect, outline_distance
 from schemeup.domain.snapping import (
     Guide,
     SheetSnap,
@@ -41,7 +50,7 @@ from schemeup.domain.snapping import (
     snap_point,
     snap_rect,
 )
-from schemeup.domain.style import MAX_FONT_SIZE, MIN_FONT_SIZE
+from schemeup.domain.style import MAX_FONT_SIZE, MIN_FONT_SIZE, Style
 from schemeup.domain.text import fit_text
 from schemeup.ui.canvas.overlays import Handle, SelectionFrame, selection_frame
 
@@ -155,6 +164,27 @@ class Tool:
         self.host.set_guides(())
         self.host.set_highlight(None)
 
+    def dismiss(self) -> bool:
+        """A right click: abandon an unfinished gesture; return True when there was one."""
+        return False
+
+    def _resolve_end(
+        self,
+        document: Document,
+        world: Point,
+        ctrl: bool,
+        *,
+        exclude: frozenset[str] = frozenset(),
+        other: Resolution | None = None,
+    ) -> Resolution | None:
+        """What an arrow end at `world` binds to; Ctrl leaves it free."""
+        if ctrl:
+            return None
+        tolerance = self.host.tolerance()
+        return resolve_binding(
+            document, world, tolerance, exclude=exclude, other=other, magnet=magnet_for(tolerance)
+        )
+
     def snapped(self, p: Pointer, exclude: set[str] | None = None) -> Point:
         if not self.host.snapping(p):
             self.host.set_guides(())
@@ -177,6 +207,7 @@ class _Mode(Enum):
     ROTATE = 4
     RUBBER = 5
     POINT = 6
+    SWALLOW = 7  # the press that dropped an edge: its release and moves do nothing
 
 
 class SelectionTool(Tool):
@@ -202,8 +233,19 @@ class SelectionTool(Tool):
         # Offset between where the pointer grabbed a handle and the edge or point it
         # controls, so the shape doesn't jump to the pointer on the first move.
         self._grab = Point(0.0, 0.0)
+        # A double-click on a shape's border starts an edge that follows the pointer until
+        # the next click drops it.
+        self._edge_start: Resolution | None = None
+        self._edge_end: Resolution | None = None
+        self._edge_element: Arrow | None = None
+        self._edge_origin = Point(0.0, 0.0)
+        self._edge_point = Point(0.0, 0.0)
+        self._border_id: str | None = None
 
     def press(self, p: Pointer) -> None:
+        if self._edge_start is not None:
+            self._drop_edge(p)
+            return
         session = self.session
         document = session.document
         self._start = p
@@ -431,13 +473,13 @@ class SelectionTool(Tool):
         neighbor = points[i - 1] if i > 0 else points[1] if len(points) > 1 else None
         endpoint = i in (0, len(points) - 1)
         resolution = None
-        if isinstance(element, Arrow) and endpoint and not p.ctrl:
+        if isinstance(element, Arrow) and endpoint:
             opposite = element.end_binding if i == 0 else element.start_binding
             other_target = document.get(opposite.element_id) if opposite else None
-            resolution = resolve_binding(
+            resolution = self._resolve_end(
                 document,
                 target,
-                self.host.tolerance(),
+                p.ctrl,
                 exclude=frozenset({element.id}),
                 other=Resolution(other_target, opposite) if opposite and other_target else None,
             )
@@ -463,9 +505,12 @@ class SelectionTool(Tool):
     def release(self, p: Pointer) -> None:
         mode = self._mode
         self._mode = _Mode.IDLE
+        if mode == _Mode.SWALLOW or self._edge_start is not None:
+            return
         self.host.set_rubber_band(None)
         self.host.set_guides(())
         self.host.set_highlight(None)
+        self._border_id = None
         if mode == _Mode.PENDING:
             if self._clicked and not p.shift and len(self.session.selection) > len(self._clicked):
                 self.session.select(self._clicked)
@@ -487,22 +532,154 @@ class SelectionTool(Tool):
         self.host.set_preview(None)
 
     def hover(self, p: Pointer) -> None:
+        if self._edge_start is not None:
+            self._track_edge(p)
+            return
         handle = self.host.handle_at(p.screen) if self.session.selection else None
         if isinstance(handle, int):
             self.host.set_cursor(Qt.CursorShape.PointingHandCursor)
+            self._light_border(None)
             return
         if isinstance(handle, Handle):
             from schemeup.ui.canvas.overlays import cursor_for
 
             frame = selection_frame(self.session.document, self.session.selection)
             self.host.set_cursor(cursor_for(handle, frame.angle if frame else 0.0))
+            self._light_border(None)
+            return
+        border = self._border_target(p)
+        self._light_border(border)
+        if border is not None:
+            self.host.set_cursor(Qt.CursorShape.CrossCursor)
             return
         hit = self.host.hit(p.world)
         self.host.set_cursor(
             Qt.CursorShape.SizeAllCursor if hit is not None else Qt.CursorShape.ArrowCursor
         )
 
+    def _light_border(self, element: Element | None) -> None:
+        """Highlight the shape whose border would start an edge, only when that changes."""
+        new_id = element.id if element else None
+        if new_id != self._border_id:
+            self._border_id = new_id
+            self.host.set_highlight(element)
+
+    def _border_target(self, p: Pointer) -> Element | None:
+        """The shape whose outline the pointer sits on, unless a selection handle is there."""
+        if self.session.selection and self.host.handle_at(p.screen) is not None:
+            return None
+        tolerance = self.host.tolerance()
+        best: Element | None = None
+        best_distance = tolerance
+        for element in reversed(self.session.document.ordered()):
+            if not isinstance(element, BINDABLE):
+                continue
+            distance = outline_distance(element, p.world)
+            if distance <= best_distance:
+                best, best_distance = element, distance
+        return best
+
+    def _start_edge(self, target: Element, p: Pointer) -> None:
+        self._mode = _Mode.IDLE
+        self._edge_start = Resolution(target, binding_for(target, p.world, self.host.tolerance()))
+        self._edge_end = None
+        self._edge_origin = self._edge_point = p.world
+        style = self.session.style
+        faded = replace(style, opacity=max(10, style.opacity * 40 // 100))
+        arrow = commands.make_linear(True, [p.world, p.world], faded)
+        assert isinstance(arrow, Arrow)
+        self._edge_element = arrow
+        self._light_border(None)
+        self.host.set_highlight(None)
+        self.host.set_cursor(Qt.CursorShape.CrossCursor)
+        self._show_edge(faded)
+
+    def _edge_arrow(self, style: Style) -> Arrow | None:
+        if self._edge_element is None or self._edge_start is None:
+            return None
+        element = with_world_points(self._edge_element, [self._edge_origin, self._edge_point])
+        assert isinstance(element, Arrow)
+        element = replace(
+            element,
+            style=style,
+            start_binding=self._edge_start.binding,
+            end_binding=self._edge_end.binding if self._edge_end else None,
+        )
+        return rebound(self.session.document, element)
+
+    def _show_edge(self, style: Style) -> None:
+        element = self._edge_arrow(style)
+        if element is not None:
+            self.host.set_preview(
+                self.session.document.with_elements({element.id: element}), [element.id]
+            )
+
+    def _track_edge(self, p: Pointer) -> None:
+        if self._edge_element is None or self._edge_start is None:
+            return
+        document = self.session.document
+        self._edge_end = self._resolve_end(document, p.world, p.ctrl, other=self._edge_start)
+        if self._edge_end is not None:
+            point = p.world
+            self.host.set_guides(())
+        elif p.shift:
+            point = constrain_angle(self._edge_origin, p.world)
+        else:
+            point = self.snapped(p, {self._edge_element.id})
+        self._edge_point = point
+        self.host.set_highlight(self._edge_end.target if self._edge_end else None)
+        self.host.set_cursor(Qt.CursorShape.CrossCursor)
+        self._show_edge(self._edge_element.style)
+
+    def _drop_edge(self, p: Pointer) -> None:
+        self._track_edge(p)
+        start = self._edge_start
+        end = self._edge_end
+        element = self._edge_arrow(self.session.style)
+        back_on_start = False
+        if start is not None and end is None and not p.ctrl:
+            tolerance = self.host.tolerance()
+            near = find_target(
+                self.session.document, p.world, tolerance, magnet=magnet_for(tolerance)
+            )
+            back_on_start = near is not None and near.id == start.target.id
+        self._end_edge()
+        self._mode = _Mode.SWALLOW
+        if element is None or back_on_start:
+            return
+        points = world_points(element)
+        length = sum(a.distance_to(b) for a, b in pairwise(points))
+        if length * self.host.camera.zoom < 4:
+            return
+        self.session.add([element], "Add arrow")
+
+    def _end_edge(self) -> None:
+        self._edge_start = None
+        self._edge_end = None
+        self._edge_element = None
+        self.host.set_preview(None)
+        self.host.set_guides(())
+        self.host.set_highlight(None)
+        self._border_id = None
+
+    def key(self, key: int) -> bool:
+        if self._edge_start is not None and key == Qt.Key.Key_Escape:
+            self._end_edge()
+            return True
+        return False
+
+    def dismiss(self) -> bool:
+        if self._edge_start is None:
+            return False
+        self._end_edge()
+        return True
+
     def double_click(self, p: Pointer) -> None:
+        self._mode = _Mode.IDLE
+        border = self._border_target(p)
+        if border is not None:
+            self._start_edge(border, p)
+            return
         hit = self.host.hit(p.world)
         if hit is None or not isinstance(hit, (Text, *LABELED)):
             # Inside a shape counts too, even without a fill (as in Excalidraw).
@@ -516,6 +693,8 @@ class SelectionTool(Tool):
     def cancel(self) -> None:
         super().cancel()
         self._mode = _Mode.IDLE
+        self._edge_start = self._edge_end = self._edge_element = None
+        self._border_id = None
         self.host.set_rubber_band(None)
 
 
@@ -593,9 +772,9 @@ class LinearTool(Tool):
         self._element: Line | Arrow | None = None
 
     def _resolve(self, p: Pointer, other: Resolution | None = None) -> Resolution | None:
-        if not self._arrow or p.ctrl:
+        if not self._arrow:
             return None
-        return resolve_binding(self.session.document, p.world, self.host.tolerance(), other=other)
+        return self._resolve_end(self.session.document, p.world, p.ctrl, other=other)
 
     def press(self, p: Pointer) -> None:
         if self._multi:

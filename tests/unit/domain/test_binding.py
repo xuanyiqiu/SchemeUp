@@ -155,3 +155,38 @@ def test_files_without_fixed_load_unchanged() -> None:
     restored = element_from_dict(data)
     assert isinstance(restored, Arrow)
     assert restored.end_binding == Binding(element_id="a", anchor=CENTER, gap=6.0)
+
+
+def test_magnet_pulls_in_ends_just_outside_the_outline() -> None:
+    target = rect()
+    document = Document.of([target])
+    magnet = TOLERANCE * 2.5
+    assert resolve_binding(document, Point(100, -15), TOLERANCE, magnet=magnet) is not None
+    assert resolve_binding(document, Point(100, -25), TOLERANCE, magnet=magnet) is None
+    assert resolve_binding(document, Point(100, -15), TOLERANCE) is None
+
+
+def test_outside_the_nearest_outline_wins_over_the_topmost() -> None:
+    near = rect(0, 0, 100, 100)
+    far = rect(130, 0, 100, 100)  # drawn later, so on top
+    document = Document.of([near, far])
+    found = resolve_binding(document, Point(110, 50), TOLERANCE, magnet=TOLERANCE * 2.5)
+    assert found is not None and found.target.id == near.id
+
+
+def test_inside_shapes_the_topmost_wins() -> None:
+    low = rect(0, 0, 300, 300)
+    high = rect(100, 100, 50, 50)
+    document = Document.of([low, high])
+    found = resolve_binding(document, Point(125, 125), TOLERANCE, magnet=TOLERANCE * 2.5)
+    assert found is not None and found.target.id == high.id
+
+
+def test_structure_nodes_always_aim_at_their_centre() -> None:
+    node = touched(rect(), structure="graph")
+    document = Document.of([node])
+    magnet = TOLERANCE * 2.5
+    for p in (Point(100, 50), Point(30, 20), Point(100, -15)):
+        found = resolve_binding(document, p, TOLERANCE, magnet=magnet)
+        assert found is not None
+        assert found.binding == Binding(element_id=node.id, anchor=CENTER, gap=DEFAULT_GAP)

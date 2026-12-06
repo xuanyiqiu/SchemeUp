@@ -1176,6 +1176,9 @@ class CanvasView(QWidget):
             self.mousePressEvent(event)  # two quick clicks are two steps, not a text edit
             return
         if event.button() == Qt.MouseButton.LeftButton:
+            if self._structure_buttons.button_at(_point(event.position())) is not None:
+                self.mousePressEvent(event)  # a quick second click on +/- is another press
+                return
             self._tool.double_click(self._pointer(event))
             event.accept()
             return
@@ -1236,7 +1239,7 @@ class CanvasView(QWidget):
             event.ignore()
 
     def contextMenuEvent(self, event: QContextMenuEvent) -> None:
-        if self._presenting:
+        if self._presenting or self._tool.dismiss():
             return
         world = self._camera.to_world(_point(QPointF(event.pos())))
         hit = self.hit(world)
