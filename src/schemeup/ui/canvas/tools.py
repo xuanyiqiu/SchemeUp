@@ -564,9 +564,15 @@ class SelectionTool(Tool):
             self._border_id = new_id
             self.host.set_highlight(element)
 
-    def _border_target(self, p: Pointer) -> Element | None:
-        """The shape whose outline the pointer sits on, unless a selection handle is there."""
-        if self.session.selection and self.host.handle_at(p.screen) is not None:
+    def _border_target(self, p: Pointer, *, over_resize: bool = False) -> Element | None:
+        """The shape whose outline the pointer sits on, unless a selection handle is there.
+
+        With `over_resize` the resize handles don't count: a double-click on one has no
+        meaning of its own, and on a selected circle the side handles sit on its outline."""
+        handle = self.host.handle_at(p.screen) if self.session.selection else None
+        if handle is not None and not (
+            over_resize and isinstance(handle, Handle) and handle != Handle.ROTATE
+        ):
             return None
         tolerance = self.host.tolerance()
         best: Element | None = None
@@ -676,7 +682,7 @@ class SelectionTool(Tool):
 
     def double_click(self, p: Pointer) -> None:
         self._mode = _Mode.IDLE
-        border = self._border_target(p)
+        border = self._border_target(p, over_resize=True)
         if border is not None:
             self._start_edge(border, p)
             return

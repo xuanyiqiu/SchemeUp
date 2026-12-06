@@ -232,6 +232,20 @@ def test_double_click_on_a_border_draws_an_edge(
     assert len(session.document.ordered()) == before
 
 
+def test_double_click_on_a_side_handle_of_a_selected_shape_still_draws_an_edge(
+    canvas: CanvasView, session: EditorSession, mouse: Any
+) -> None:
+    _two_boxes(canvas, mouse)
+    first = session.document.ordered()[0]
+    session.select([first.id])
+    mouse.double_click(250, 150)  # the middle of the right side, where its resize handle is
+    assert not canvas.text_editor.isVisible()
+    mouse.move(575, 150)
+    mouse.click(575, 150)
+    arrow = only(session, Arrow)
+    assert arrow.start_binding is not None and arrow.start_binding.element_id == first.id
+
+
 def test_escape_cancels_the_edge(canvas: CanvasView, session: EditorSession, mouse: Any) -> None:
     _two_boxes(canvas, mouse)
     mouse.double_click(130, 100)
