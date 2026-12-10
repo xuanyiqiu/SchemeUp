@@ -10,12 +10,17 @@ from PySide6.QtCore import QByteArray, QElapsedTimer, QSize, Qt, QTimer
 from PySide6.QtGui import QAction, QCloseEvent, QGuiApplication, QKeySequence
 from PySide6.QtWidgets import (
     QApplication,
+    QFrame,
+    QHBoxLayout,
     QMainWindow,
     QMenu,
     QMessageBox,
     QSplitter,
     QStackedWidget,
     QSystemTrayIcon,
+    QToolButton,
+    QVBoxLayout,
+    QWidget,
 )
 
 from schemeup.application.editor import Change, EditorSession
@@ -48,6 +53,7 @@ from schemeup.ui.welcome import WelcomePage
 
 AUTOSAVE_IDLE_MS = 800
 AUTOSAVE_MAX_MS = 5000
+SIDEBAR_WIDTH = 270
 
 
 class PageStack(QStackedWidget):
@@ -164,10 +170,30 @@ class MainWindow(QMainWindow):
         self.splitter.addWidget(self.sidebar)
         self.splitter.addWidget(self.pages)
         self.splitter.setStretchFactor(1, 1)
-        self.splitter.setSizes([270, 1130])
+        self.splitter.setSizes([SIDEBAR_WIDTH, 1130])
         self.splitter.setHandleWidth(1)
-        self.setCentralWidget(self.splitter)
+        self.splitter.splitterMoved.connect(self._sync_sidebar_rail)
+
+        # A strip of its own for the reopen button, so it never covers the drawing.
+        self.sidebar_rail = QFrame()
+        self.sidebar_rail.setObjectName("rail")
+        self.show_sidebar_button = QToolButton()
+        self.show_sidebar_button.setToolTip(self.tr("Show sidebar") + " — Ctrl+\\")
+        self.show_sidebar_button.clicked.connect(self.toggle_sidebar)
+        rail_layout = QVBoxLayout(self.sidebar_rail)
+        rail_layout.setContentsMargins(4, 8, 4, 8)
+        rail_layout.addWidget(self.show_sidebar_button)
+        rail_layout.addStretch(1)
+
+        central = QWidget()
+        layout = QHBoxLayout(central)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(0)
+        layout.addWidget(self.sidebar_rail)
+        layout.addWidget(self.splitter, 1)
+        self.setCentralWidget(central)
         self.sidebar.setVisible(self._settings.sidebar_visible)
+        self._sync_sidebar_rail()
 
         self.sidebar.note_activated.connect(self.open_note)
         self.sidebar.new_note_requested.connect(self.new_note)
@@ -452,6 +478,10 @@ class MainWindow(QMainWindow):
         self.command_palette.set_theme(theme)
         self.capture.set_theme(theme)
         self.splitter.setStyleSheet(f"QSplitter::handle {{ background: {theme.border}; }}")
+        self.sidebar_rail.setStyleSheet(
+            f"#rail {{ background: {theme.panel}; border-right: 1px solid {theme.border}; }}"
+        )
+        self.show_sidebar_button.setIcon(icon("layout-sidebar-left-expand", theme.text))
 
     def toggle_theme(self) -> None:
         self._settings.theme = "light" if self._theme.dark else "dark"
@@ -489,8 +519,20 @@ class MainWindow(QMainWindow):
     def toggle_sidebar(self) -> None:
         if self._stage is not None:
             return  # focus mode and presentations keep it hidden
-        self.sidebar.setVisible(not self.sidebar.isVisible())
-        self._settings.sidebar_visible = self.sidebar.isVisible()
+        show = not self._sidebar_open()
+        self.sidebar.setVisible(show)
+        if show and self.splitter.sizes()[0] == 0:  # it was dragged shut
+            total = sum(self.splitter.sizes())
+            self.splitter.setSizes([SIDEBAR_WIDTH, max(total - SIDEBAR_WIDTH, 1)])
+        self._settings.sidebar_visible = show
+        self._sync_sidebar_rail()
+
+    def _sidebar_open(self) -> bool:
+        return not self.sidebar.isHidden() and self.splitter.sizes()[0] > 0
+
+    def _sync_sidebar_rail(self) -> None:
+        """Show the reopen button whenever the sidebar is out of sight."""
+        self.sidebar_rail.setVisible(self._stage is None and not self._sidebar_open())
 
     # Presenting and focus mode
 
@@ -539,6 +581,7 @@ class MainWindow(QMainWindow):
                 self.sidebar.setVisible(stage.sidebar)
                 if not stage.fullscreen:
                     self.showMaximized() if stage.maximized else self.showNormal()
+            self._sync_sidebar_rail()
             self.editor.focus_canvas()
             return
         if self._stage is None:
@@ -546,6 +589,7 @@ class MainWindow(QMainWindow):
                 self.sidebar.isVisible(), self.isMaximized(), self.isFullScreen()
             )
         self.sidebar.setVisible(False)
+        self._sync_sidebar_rail()
         self.editor.set_chrome(chrome)
         if not self.isFullScreen():
             self.showFullScreen()
